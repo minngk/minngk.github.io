@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'">
+<title>ねこスネーク</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body {
+    margin:0;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:flex-start;
+    background:#f0f8ff;
+    font-family:sans-serif;
+    color:#333;
+    user-select:none;
+    position:relative;
+    overflow-y:auto;
+  }
+  h1{margin:0.8rem 0 0.2rem;}
+  #score, #highscore{
+    margin:0.4rem 0;
+    font-size:1.2rem;
+  }
+  canvas{
+    background:#e6f2ff;
+    border:2px solid #88c;
+    touch-action:none;
+    width:90vmin;
+    height:90vmin;
+    max-width:480px;
+    max-height:calc(100vh - 180px);
+  }
+  #gameWrapper{
+    position:relative;
+    width:90vmin;
+    height:90vmin;
+    max-width:480px;
+    max-height:calc(100vh - 180px);
+    margin:auto;
+  }
+  #msg{
+    position:absolute;
+    top:50%; left:50%;
+    transform:translate(-50%,-100%);
+    background:rgba(255,255,255,0.9);
+    padding:1rem 2rem;
+    border-radius:8px;
+    font-size:1.4rem;
+    display:none;
+    text-align:center;
+    z-index:30;
+  }
+  .msg {
+    position:absolute;
+    top:50%; left:50%;
+    transform:translate(-50%,-100%);
+    background:rgba(255,255,255,0.9);
+    padding:1rem 2rem;
+    border-radius:8px;
+    font-size:1.4rem;
+    display:none;
+    text-align:center;
+    z-index:30;
+  }
+  #restart{
+    margin-top:1rem;
+    padding:0.5rem 1rem;
+    font-size:1rem;
+  }
+  /* オーバーレイを半透明化し可読性向上 */
+  #overlay{
+    position:absolute;
+    top:50%; left:50%;
+    width:100%; height:100%;
+    max-width:80%;
+    background:rgba(255,255,255,0.7);
+    padding:1rem 2rem;
+    border-radius:8px;
+    box-sizing:border-box;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+    font-size:1.2rem;
+    z-index:20;
+    opacity:1;
+    transition:opacity 0.5s ease;
+    pointer-events:auto;
+    transform:translate(-50%,-50%);
+    text-shadow:0 0 3px #000;
+  }
+  #overlay.hidden{
+    opacity:0;
+    pointer-events:none;
+  }
+  #scoreboard{
+    display:flex;
+    justify-content:space-between;
+    width:90vmin;
+    max-width:480px;
+    margin:0.4rem auto;
+    font-size:1.2rem;
+  }
+  #scoreboard #score,
+  #scoreboard #highscore{
+    margin:0;
+    flex:1;
+    text-align:center;
+  }
+  .catSnakeSmallBtn {
+    font-size:0.9rem;
+    background:none;
+    border:none;
+    cursor:pointer;
+    margin-left:0.5rem;
+  }
+  /* sound toggle button styles */
+  #soundToggle {
+    padding:0.4rem 0.8rem;
+    font-size:1rem;
+    background:#e0e0ff;
+    border:1px solid #88c;
+    border-radius:0.4rem;
+    cursor:pointer;
+    transition:background 0.2s;
+    flex-shrink:0;
+    max-width:100%;
+    outline:none;
+    box-sizing:border-box;
+    margin-left:0;
+  }
+  #soundToggle:focus {
+    outline:2px solid #88c;
+  }
+  @media (max-width:340px) {
+    #scoreboard {
+      flex-direction:column;
+      align-items:center;
+    }
+    #score, #highscore, #soundToggle {
+      margin:0.2rem 0;
+    }
+  }
+</style>
+</head>
+<body>
+<h1>ねこスネーク</h1>
+<div id="gameWrapper">
+  <canvas id="game" width="400" height="400"></canvas>
+  <div id="overlay" aria-live="polite">操作方法: ↑↓←→ または W A S D で移動、タップ/スワイプで操作、キーまたは画面をタップして開始</div>
+</div>
+<div id="scoreboard">
+  <div id="score">スコア: 0</div>
+  <button id="soundToggle" class="catSnakeSmallBtn" aria-pressed="true"></button>
+  <button id="napToggle" class="catSnakeSmallBtn" aria-pressed="false"></button>
+  <div id="highscore">ハイスコア: 0</div>
+</div>
+<div id="msg" aria-live="polite">お昼寝中…</div>
+<div id="pauseMsg" class="msg" aria-live="polite" style="display:none;">お昼寝中… (Pキーで再開)</div>
+<button id="restart" type="button" style="display:none;">リスタート</button>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const highScoreEl = document.getElementById('highscore');
+  const msgEl = document.getElementById('msg');
+  const pauseMsg = document.getElementById('pauseMsg');
+  const restartBtn = document.getElementById('restart');
+  const overlay = document.getElementById('overlay');
+  const soundBtn = document.getElementById('soundToggle');
+  const napBtn = document.getElementById('napToggle');
+
+  const COLS = 20, ROWS = 20, CELL = 20;
+  let snake, dir, food, score, highScore, running;
+  let timer, speedMs;
+  let popEffects = [];
+  let rippleEffects = [];
+
+  // 入力キュー（最大2つ）と状態フラグ
+  let dirQueue = [];
+  let paused = false;
+  let started = false;
+  let gameOver = false;
+
+  const DIRS = {
+    ArrowUp:    {x: 0, y:-1},
+    ArrowDown:  {x: 0, y: 1},
+    ArrowLeft:  {x:-1, y: 0},
+    ArrowRight: {x: 1, y: 0},
+    w: {x:0, y:-1},
+    s: {x:0, y: 1},
+    a: {x:-1,y: 0},
+    d: {x: 1,y: 0}
+  };
+
+  // ---------- Audio ----------
+  let audioCtx = null;
+  const unlockAudio = () => {
+    if (!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+    audioCtx.resume();
+  };
+  // sound on/off flag (persisted)
+  let soundEnabled = (() => {
+    const v = localStorage.getItem('catSnakeSound');
+    return v === null ? true : v === 'true';
+  })();
+  const toggleSound = () => {
+    soundEnabled = !soundEnabled;
+    localStorage.setItem('catSnakeSound', soundEnabled);
+    updateSoundBtn();
+  };
+  const updateSoundBtn = () => {
+    const btn = document.getElementById('soundToggle');
+    if (!btn) return;
+    btn.textContent = soundEnabled ? '🔊 音あり' : '🔇 音なし';
+    btn.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
+  };
+  const playBeep = () => {
+    if (!soundEnabled) return;
+    if (!audioCtx) return;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'square';
+    osc.frequency.value = 400;
+    gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.1);
+  };
+  const playGoldenSound = () => {
+    if (!soundEnabled) return;
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const freqs = [500, 700];
+    freqs.forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.12, now + i * 0.12);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.12 + 0.08);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(now + i * 0.12);
+      osc.stop(now + i * 0.12 + 0.08);
+    });
+  };
+  const playNapSound = () => {
+    if (!soundEnabled) return;
+    if (!audioCtx) return;
+    audioCtx.resume().then(() => {
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      const startFreq = 400;
+      const endFreq = 80;
+      osc.frequency.setValueAtTime(startFreq, now);
+      osc.frequency.linearRampToValueAtTime(endFreq, now + 0.5);
+      gain.gain.setValueAtTime(0.2, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.5);
+    });
+  };
+  // --------------------------------
+
+  // ---- Blink variables ----
+  const BLINK_DURATION = 100;
+  let nextBlinkTime = Date.now() + 2000 + Math.random() * 2000;
+  let blinkStart = null;
+  // -------------------------
+
+  function loadHighScore() {
+    const stored = localStorage.getItem('catSnakeHighScore');
+    const parsed = parseInt(stored, 10);
+    return isNaN(parsed) ? 0 : parsed;
+  }
+
+  function saveHighScore(v) {
+    localStorage.setItem('catSnakeHighScore', v);
+  }
+
+  function showOverlay() {
+    overlay.style.display = 'flex';
+    overlay.classList.remove('hidden');
+    const hideOverlay = () => {
+      overlay.classList.add('hidden');
+      setTimeout(()=>{ overlay.style.display = 'none'; }, 5);
+      document.removeEventListener('keydown', hideOverlay);
+      document.removeEventListener('touchstart', hideOverlay);
+    };
+    document.addEventListener('keydown', hideOverlay, {once:true});
+    document.addEventListener('touchstart', hideOverlay, {once:true});
+  }
+
+  function startGame() {
+    if (started) return;
+    if (gameOver) return;
+    started = true;
+    running = true;
+    timer = setInterval(gameLoop, speedMs);
+    // enable nap button
+    napBtn.disabled = false;
+    updateNapBtn();
+  }
+
+  let goldenTimeoutId = null;
+
+  function init() {
+    snake = [{x:10, y:10}];
+    dir = {x:0, y:-1};
+    dirQueue = [];
+    spawnNormalFood();
+    score = 0;
+    highScore = loadHighScore();
+    updateScore();
+    updateHighScoreDisplay();
+    running = false;
+    paused = false;
+    started = false;
+    gameOver = false;
+    msgEl.textContent = 'お昼寝中…';
+    msgEl.style.display = 'none';
+    pauseMsg.style.display = 'none';
+    restartBtn.style.display = 'none';
+    speedMs = 120;
+    clearInterval(timer);
+    clearTimeout(goldenTimeoutId);
+    goldenTimeoutId = null;
+    rippleEffects = [];
+    popEffects = [];
+    // reset blink state
+    blinkStart = null;
+    nextBlinkTime = Date.now() + 2000 + Math.random() * 2000;
+    showOverlay();
+
+    const unlockHandler = () => {
+      unlockAudio();
+      document.removeEventListener('keydown', unlockHandler);
+      document.removeEventListener('touchstart', unlockHandler);
+    };
+    document.addEventListener('keydown', unlockHandler, {once:true});
+    document.addEventListener('touchstart', unlockHandler, {once:true});
+
+    updateSoundBtn();
+    // nap button starts disabled
+    napBtn.disabled = true;
+    updateNapBtn();
+  }
+
+  function updateScore() {
+    scoreEl.textContent = 'スコア: ' + score;
+  }
+
+  function updateHighScoreDisplay() {
+    highScoreEl.textContent = 'ハイスコア: ' + highScore;
+  }
+
+  function spawnNormalFood() {
+    while (true) {
+      const fx = Math.floor(Math.random()*COLS);
+      const fy = Math.floor(Math.random()*ROWS);
+      if (!snake.some(seg=>seg.x===fx && seg.y===fy) && !(food && food.isGolden && food.x===fx && food.y===fy)) {
+        food = {
+          x: fx,
+          y: fy,
+          radius: CELL * 0.45,
+          pulsePhase: Math.random()*Math.PI*2,
+          isGolden: false
+        };
+        break;
+      }
+    }
+  }
+
+  function spawnGoldenFood() {
+    while (true) {
+      const fx = Math.floor(Math.random()*COLS);
+      const fy = Math.floor(Math.random()*ROWS);
+      if (!snake.some(seg=>seg.x===fx && seg.y===fy) && !(food && food.x===fx && food.y===fy)) {
+        food = {
+          x: fx,
+          y: fy,
+          radius: CELL * 0.45,
+          pulsePhase: Math.random()*Math.PI*2,
+          isGolden: true,
+          spawnTime: Date.now(),
+          lifetime: 3000
+        };
+        break;
+      }
+    }
+    unlockAudio();
+    playGoldenSound();
+    rippleEffects.push({x: food.x, y: food.y, start: Date.now()});
+    goldenTimeoutId = setTimeout(() => {
+      if (food && food.isGolden) {
+        spawnNormalFood();
+      }
+    }, 3000);
+  }
+
+  function gameLoop() {
+    if (!running) return;
+
+    if (dirQueue.length > 0) {
+      const cand = dirQueue[0];
+      if (!(cand.x === -dir.x && cand.y === -dir.y)) {
+        dir = cand;
+      }
+      dirQueue.shift();
+    }
+
+    const head = {x: snake[0].x + dir.x, y: snake[0].y + dir.y};
+
+    if (head.x < 0 || head.x >= COLS || head.y < 0 || head.y >= ROWS) {
+      endGame(); return;
+    }
+    if (snake.some(seg=>seg.x===head.x && seg.y===head.y)) {
+      endGame(); return;
+    }
+    snake.unshift(head);
+    if (head.x===food.x && head.y===food.y) {
+      const ateGolden = food.isGolden;
+      if (ateGolden) {
+        score += 3;
+        clearTimeout(goldenTimeoutId);
+        goldenTimeoutId = null;
+      } else {
+        score += 1;
+      }
+      updateScore();
+      if (!ateGolden) {
+        playBeep();
+      }
+      popEffects.push({x: food.x, y: food.y, age:0, duration:20, score:score});
+      if (!ateGolden && score % 5 === 0) {
+        spawnGoldenFood();
+      } else {
+        spawnNormalFood();
+      }
+      if (score % 5 === 0 && speedMs > 60) {
+        speedMs = Math.max(60, speedMs - 10);
+        clearInterval(timer);
+        timer = setInterval(gameLoop, speedMs);
+      }
+    } else {
+      snake.pop();
+    }
+    draw();
+  }
+
+  function drawCatHead(x, y, direction, eyeOpen = true, showZzz = false) {
+    const radius = CELL * 0.4;
+    const angle = Math.atan2(direction.y, direction.x);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillStyle = '#ffcc00';
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ears
+    ctx.beginPath();
+    ctx.moveTo(-radius * 0.6, -radius * 0.8);
+    ctx.lineTo(-radius * 0.2, -radius * 1.5);
+    ctx.lineTo(0, -radius * 0.8);
+    ctx.closePath();
+    ctx.moveTo(radius * 0.6, -radius * 0.8);
+    ctx.lineTo(radius * 0.2, -radius * 1.5);
+    ctx.lineTo(0, -radius * 0.8);
+    ctx.closePath();
+    ctx.fill();
+
+    // eyes
+    const eyeY = -radius * 0.2;
+    const eyeXOffset = radius * 0.25;
+    const eyeR = radius * 0.1;
+    ctx.fillStyle = '#000';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 1;
+    if (eyeOpen) {
+      ctx.beginPath();
+      ctx.arc(-eyeXOffset, eyeY, eyeR, 0, Math.PI * 2);
+      ctx.arc(eyeXOffset, eyeY, eyeR, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(-eyeXOffset, eyeY, eyeR, Math.PI, 0, true);
+      ctx.arc(eyeXOffset, eyeY, eyeR, Math.PI, 0, true);
+      ctx.stroke();
+    }
+
+    // whiskers
+    const whiskerYStart = radius * 0.0;
+    const whiskerLength = radius * 0.6;
+    ctx.lineWidth = 1;
+    for (let i=-1; i<=1; i++) {
+      const wy = whiskerYStart + i * radius * 0.15;
+      ctx.beginPath();
+      ctx.moveTo(-eyeXOffset, wy);
+      ctx.lineTo(-eyeXOffset - whiskerLength, wy);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(eyeXOffset, wy);
+      ctx.lineTo(eyeXOffset + whiskerLength, wy);
+      ctx.stroke();
+    }
+
+    // Zzz when sleeping
+    if (showZzz) {
+      ctx.fillStyle = '#000';
+      ctx.font = `${radius*0.5}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText('Zzz', 0, -radius*1.5);
+    }
+
+    ctx.restore();
+  }
+
+  function drawSparkles(cx, cy, fraction) {
+    const count = Math.ceil(5 * (1 - fraction));
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const dist = CELL * (0.5 + Math.random() * 0.3);
+      const sx = cx + Math.cos(angle) * dist;
+      const sy = cy + Math.sin(angle) * dist;
+      const size = 2 + Math.random() * 2;
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - size);
+      ctx.lineTo(sx + size, sy + size);
+      ctx.lineTo(sx - size, sy + size);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function draw() {
+    const now = Date.now();
+
+    // ---- Blink logic ----
+    if (blinkStart && now - blinkStart >= BLINK_DURATION) {
+      blinkStart = null;
+    }
+    if (!blinkStart && now >= nextBlinkTime) {
+      blinkStart = now;
+      nextBlinkTime = now + BLINK_DURATION + 2000 + Math.random() * 2000;
+    }
+    const eyeOpen = !(paused || gameOver) && (!blinkStart);
+    // ---------------------
+
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+
+    // ripple effects
+    rippleEffects.forEach(e => {
+      const elapsed = now - e.start;
+      if (elapsed < 1000) {
+        const radius = CELL*0.5 + (elapsed/1000)*CELL*2;
+        const alpha = 1 - elapsed/1000;
+        ctx.strokeStyle = `rgba(255,215,0,${alpha})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(e.x*CELL + CELL/2, e.y*CELL + CELL/2, radius, 0, Math.PI*2);
+        ctx.stroke();
+      }
+    });
+
+    // grid
+    ctx.strokeStyle = '#cce';
+    ctx.lineWidth = 0.5;
+    for(let i=0;i<=COLS;i++){
+      ctx.beginPath();
+      ctx.moveTo(i*CELL,0);
+      ctx.lineTo(i*CELL,canvas.height);
+      ctx.stroke();
+    }
+    for(let j=0;j<=ROWS;j++){
+      ctx.beginPath();
+      ctx.moveTo(0,j*CELL);
+      ctx.lineTo(canvas.width,j*CELL);
+      ctx.stroke();
+    }
+
+    // food
+    const pulse = Math.sin(food.pulsePhase) * 2;
+    ctx.fillStyle = food.isGolden ? 'rgba(255,215,0,0.6)' : 'rgba(173,216,255,0.6)';
+    ctx.beginPath();
+    ctx.arc(food.x*CELL + CELL/2, food.y*CELL + CELL/2, food.radius + pulse, 0, Math.PI*2);
+    ctx.fill();
+
+    // white outline for normal fish
+    if (!food.isGolden) {
+      ctx.save();
+      ctx.strokeStyle = 'white';
+      ctx.lineWidth = 2;
+      const outlineRadius = food.radius + Math.abs(pulse) + 2;
+      ctx.beginPath();
+      ctx.arc(food.x*CELL + CELL/2, food.y*CELL + CELL/2, outlineRadius, 0, Math.PI*2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (food.isGolden) {
+      const elapsed = now - (food.spawnTime || now);
+      const remaining = Math.max(0, food.lifetime - elapsed);
+      const fraction = remaining / food.lifetime;
+
+      const outerRadius = food.radius + pulse + 6;
+      ctx.strokeStyle = 'rgba(255,215,0,0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(food.x*CELL + CELL/2, food.y*CELL + CELL/2, outerRadius, -Math.PI/2, -Math.PI/2 + Math.PI * 2 * fraction, false);
+      ctx.stroke();
+
+      drawSparkles(food.x*CELL + CELL/2, food.y*CELL + CELL/2, fraction);
+    }
+
+    ctx.fillStyle = '#000';
+    ctx.font = `${CELL*0.8}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const emoji = food.isGolden ? '✨' : '🐟';
+    ctx.fillText(emoji, food.x*CELL + CELL/2, food.y*CELL + CELL/2);
+    food.pulsePhase += 0.07;
+
+    // snake body
+    ctx.beginPath();
+    snake.forEach((seg,i)=>{
+      const cx = seg.x*CELL + CELL/2;
+      const cy = seg.y*CELL + CELL/2;
+      i===0 ? ctx.moveTo(cx,cy) : ctx.lineTo(cx,cy);
+    });
+    ctx.strokeStyle = '#ff9900';
+    ctx.lineWidth = CELL*0.8;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // cat head
+    const h = snake[0];
+    drawCatHead(h.x*CELL + CELL/2, h.y*CELL + CELL/2, dir, eyeOpen, paused || gameOver);
+
+    // pop effects
+    popEffects.forEach(e=>{
+      const ex = e.x*CELL + CELL/2;
+      const ey = e.y*CELL + CELL/2;
+      const radiusEff = (e.age / e.duration) * CELL;
+      const opacity = 1 - e.age / e.duration;
+      ctx.globalAlpha = opacity;
+      ctx.strokeStyle = 'rgba(255,165,0,0.8)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(ex, ey, radiusEff, 0, Math.PI*2);
+      ctx.stroke();
+
+      ctx.save();
+      const textY = ey - CELL * 0.6;
+      ctx.font = 'bold 24px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 4;
+      ctx.strokeText('+'+e.score, ex, textY);
+      ctx.fillStyle = '#000';
+      ctx.fillText('+'+e.score, ex, textY);
+      ctx.restore();
+
+      ctx.globalAlpha = 1;
+      e.age++;
+    });
+    popEffects = popEffects.filter(e=> e.age <= e.duration);
+    rippleEffects = rippleEffects.filter(e=> now - e.start < 1000);
+  }
+
+  function endGame() {
+    running = false;
+    clearInterval(timer);
+    clearTimeout(goldenTimeoutId);
+    goldenTimeoutId = null;
+    playNapSound();
+    if (score > highScore) {
+      highScore = score;
+      saveHighScore(highScore);
+      updateHighScoreDisplay();
+      msgEl.textContent = 'お昼寝中… 新ハイスコア！';
+    } else {
+      msgEl.textContent = 'お昼寝中…';
+    }
+    msgEl.style.display = 'block';
+    restartBtn.style.display = 'inline-block';
+    restartBtn.focus();
+    paused = false;
+    pauseMsg.style.display = 'none';
+    started = false;
+    gameOver = true;
+    dirQueue = [];
+    draw(); // 更新を反映
+    napBtn.disabled = true;
+    updateNapBtn();
+  }
+
+  function pauseGame() {
+    if (!started) return;
+    if (paused) return;
+    paused = true;
+    running = false;
+    clearInterval(timer);
+    pauseMsg.style.display = 'block';
+    dirQueue = [];
+    draw(); // 目を閉じて Zzz を描画
+    updateNapBtn();
+  }
+
+  function resumeGame() {
+    if (!started) return;
+    if (!paused) return;
+    paused = false;
+    running = true;
+    timer = setInterval(gameLoop, speedMs);
+    pauseMsg.style.display = 'none';
+    updateNapBtn();
+  }
+
+  // nap button update & handler
+  function updateNapBtn() {
+    if (!napBtn) return;
+    if (paused) {
+      napBtn.textContent = '▶ つづき';
+      napBtn.setAttribute('aria-pressed', 'true');
+    } else {
+      napBtn.textContent = '⏸ おひるね';
+      napBtn.setAttribute('aria-pressed', 'false');
+    }
+    napBtn.disabled = !(started && !gameOver);
+  }
+
+  napBtn.addEventListener('click', () => {
+    if (!started || gameOver) return;
+    if (paused) {
+      resumeGame();
+    } else {
+      pauseGame();
+    }
+  });
+
+  window.addEventListener('keydown', e=>{
+    const key = e.key;
+    // Restart on Enter or Space when game over
+    if ((key === 'Enter' || key === ' ') && gameOver) {
+      init();
+      e.preventDefault();
+      return;
+    }
+    if (DIRS[key]) {
+      if (dirQueue.length < 2) dirQueue.push(DIRS[key]);
+      e.preventDefault();
+      if (!started && !gameOver) startGame();
+      return;
+    }
+    if (key === 'p' || key === 'P') {
+      if (paused) {
+        resumeGame();
+      } else if (running) {
+        pauseGame();
+      }
+    }
+  });
+
+  let touchStartX=0, touchStartY=0;
+  canvas.addEventListener('touchstart', e=>{
+    const t = e.touches[0];
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+  });
+  canvas.addEventListener('touchend', e=>{
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStartX;
+    const dy = t.clientY - touchStartY;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      if (dx > 30 && dirQueue.length < 2) dirQueue.push(DIRS['ArrowRight']);
+      else if (dx < -30 && dirQueue.length < 2) dirQueue.push(DIRS['ArrowLeft']);
+    } else {
+      if (dy > 30 && dirQueue.length < 2) dirQueue.push(DIRS['ArrowDown']);
+      else if (dy < -30 && dirQueue.length < 2) dirQueue.push(DIRS['ArrowUp']);
+    }
+    if (!started && !gameOver) startGame();
+  });
+
+  // Canvas click/tap restart when game over
+  canvas.addEventListener('click', e=>{
+    if (gameOver) {
+      init();
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      pauseGame();
+    } else {
+      if (paused) resumeGame();
+    }
+  });
+
+  window.addEventListener('blur', () => {
+    pauseGame();
+  });
+  window.addEventListener('focus', () => {
+    if (paused) resumeGame();
+  });
+
+  // 撮影用の読み取り専用の口
+  window.__gameState = () => ({
+    cols: COLS,
+    rows: ROWS,
+    snake: snake.map(s => ({x: s.x, y: s.y})),
+    dir: {x: dir.x, y: dir.y},
+    food: {x: food.x, y: food.y},
+    score: score,
+    running: running
+  });
+
+  // sound toggle button handler
+  soundBtn.addEventListener('click', toggleSound);
+
+  restartBtn.addEventListener('click', init);
+  init();
+})();
+</script>
+</body>
+</html>
