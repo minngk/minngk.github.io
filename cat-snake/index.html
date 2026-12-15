@@ -70,26 +70,21 @@
     padding:0.5rem 1rem;
     font-size:1rem;
   }
-  /* オーバーレイを半透明化し可読性向上 */
   #overlay{
-    position:absolute;
-    top:50%; left:50%;
-    width:100%; height:100%;
-    max-width:80%;
-    background:rgba(255,255,255,0.7);
-    padding:1rem 2rem;
-    border-radius:8px;
-    box-sizing:border-box;
-    display:flex;
-    align-items:center;
-    justify-content:center;
+    position:relative;
+    margin:0.5rem auto;
     text-align:center;
-    font-size:1.2rem;
-    z-index:20;
-    opacity:1;
+    max-width:90%;
+    align-self:center;
+    z-index:50;
+    background:rgba(255,255,255,0.9);
+    padding:0.5rem 1rem;
+    border-radius:8px;
+    font-size:1.1rem;
+    display:none;
     transition:opacity 0.5s ease;
+    opacity:1;
     pointer-events:auto;
-    transform:translate(-50%,-50%);
     text-shadow:0 0 3px #000;
   }
   #overlay.hidden{
@@ -117,7 +112,6 @@
     cursor:pointer;
     margin-left:0.5rem;
   }
-  /* sound toggle button styles */
   #soundToggle {
     padding:0.4rem 0.8rem;
     font-size:1rem;
@@ -144,13 +138,17 @@
       margin:0.2rem 0;
     }
   }
+  .flash-bg{
+    background-color:#fffbcc;
+    transition:background-color 0.2s;
+  }
 </style>
 </head>
 <body>
 <h1>ねこスネーク</h1>
+<div id="overlay" aria-live="polite">操作方法: ↑↓←→ または W A S D で移動、タップ/スワイプで操作、キーまたは画面をタップして開始</div>
 <div id="gameWrapper">
   <canvas id="game" width="400" height="400"></canvas>
-  <div id="overlay" aria-live="polite">操作方法: ↑↓←→ または W A S D で移動、タップ/スワイプで操作、キーまたは画面をタップして開始</div>
 </div>
 <div id="scoreboard">
   <div id="score">スコア: 0</div>
@@ -176,12 +174,16 @@
   const napBtn = document.getElementById('napToggle');
 
   const COLS = 20, ROWS = 20, CELL = 20;
+  const STRIPE_COLOR = '#ff7700';
   let snake, dir, food, score, highScore, running;
   let timer, speedMs;
   let popEffects = [];
   let rippleEffects = [];
+  let smileUntil = 0;
+  let highScoreNotified = false;
+  let showHighScorePopUntil = 0;
+  let showSpeedUpPopUntil = 0;
 
-  // 入力キュー（最大2つ）と状態フラグ
   let dirQueue = [];
   let paused = false;
   let started = false;
@@ -197,14 +199,16 @@
     a: {x:-1,y: 0},
     d: {x: 1,y: 0}
   };
+  const REASON_WALL = 'かべにぶつかっちゃった、お昼寝中…';
+  const REASON_TAIL = 'しっぽにびっくりして、お昼寝中…';
 
   // ---------- Audio ----------
   let audioCtx = null;
+  let eatTimestamps = []; const EAT_WINDOW_MS = 5000;
   const unlockAudio = () => {
     if (!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
     audioCtx.resume();
   };
-  // sound on/off flag (persisted)
   let soundEnabled = (() => {
     const v = localStorage.getItem('catSnakeSound');
     return v === null ? true : v === 'true';
@@ -223,10 +227,14 @@
   const playBeep = () => {
     if (!soundEnabled) return;
     if (!audioCtx) return;
+    const now = Date.now();
+    eatTimestamps = eatTimestamps.filter(t => now - t <= EAT_WINDOW_MS);
+    const recent = eatTimestamps.length;
+    const freq = 400 + Math.min(recent, 5) * 80;
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
     osc.type = 'square';
-    osc.frequency.value = 400;
+    osc.frequency.value = freq;
     gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
     osc.connect(gain).connect(audioCtx.destination);
@@ -269,13 +277,35 @@
       osc.stop(now + 0.5);
     });
   };
+  const playHighScoreArpeggio = () => {
+    if (!soundEnabled) return;
+    if (!audioCtx) unlockAudio();
+    const now = audioCtx.currentTime;
+    const notes = [400, 600, 800];
+    notes.forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const start = now + i * 0.2;
+      gain.gain.setValueAtTime(0.15, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.15);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(start);
+      osc.stop(start + 0.15);
+    });
+  };
   // --------------------------------
 
-  // ---- Blink variables ----
+  function flashBackground(){
+    const body = document.body;
+    body.classList.add('flash-bg');
+    setTimeout(()=>{ body.classList.remove('flash-bg'); }, 200);
+  }
+
   const BLINK_DURATION = 100;
   let nextBlinkTime = Date.now() + 2000 + Math.random() * 2000;
   let blinkStart = null;
-  // -------------------------
 
   function loadHighScore() {
     const stored = localStorage.getItem('catSnakeHighScore');
@@ -288,7 +318,7 @@
   }
 
   function showOverlay() {
-    overlay.style.display = 'flex';
+    overlay.style.display = 'block';
     overlay.classList.remove('hidden');
     const hideOverlay = () => {
       overlay.classList.add('hidden');
@@ -306,7 +336,6 @@
     started = true;
     running = true;
     timer = setInterval(gameLoop, speedMs);
-    // enable nap button
     napBtn.disabled = false;
     updateNapBtn();
   }
@@ -336,9 +365,13 @@
     goldenTimeoutId = null;
     rippleEffects = [];
     popEffects = [];
-    // reset blink state
     blinkStart = null;
     nextBlinkTime = Date.now() + 2000 + Math.random() * 2000;
+    highScoreNotified = false;
+    showHighScorePopUntil = 0;
+    showSpeedUpPopUntil = 0;
+    eatTimestamps = [];
+    draw();
     showOverlay();
 
     const unlockHandler = () => {
@@ -350,13 +383,15 @@
     document.addEventListener('touchstart', unlockHandler, {once:true});
 
     updateSoundBtn();
-    // nap button starts disabled
     napBtn.disabled = true;
     updateNapBtn();
   }
 
   function updateScore() {
     scoreEl.textContent = 'スコア: ' + score;
+    if (score > 0 && score % 10 === 0) {
+      flashBackground();
+    }
   }
 
   function updateHighScoreDisplay() {
@@ -421,26 +456,39 @@
     const head = {x: snake[0].x + dir.x, y: snake[0].y + dir.y};
 
     if (head.x < 0 || head.x >= COLS || head.y < 0 || head.y >= ROWS) {
-      endGame(); return;
+      endGame(REASON_WALL);
+      return;
     }
     if (snake.some(seg=>seg.x===head.x && seg.y===head.y)) {
-      endGame(); return;
+      endGame(REASON_TAIL);
+      return;
     }
     snake.unshift(head);
     if (head.x===food.x && head.y===food.y) {
+      const inc = food.isGolden ? 3 : 1;
       const ateGolden = food.isGolden;
       if (ateGolden) {
-        score += 3;
         clearTimeout(goldenTimeoutId);
         goldenTimeoutId = null;
-      } else {
-        score += 1;
       }
+      score += inc;
       updateScore();
+
       if (!ateGolden) {
+        eatTimestamps.push(Date.now());
         playBeep();
       }
-      popEffects.push({x: food.x, y: food.y, age:0, duration:20, score:score});
+      smileUntil = Date.now() + 500;
+
+      if (score > highScore && !highScoreNotified) {
+        highScoreNotified = true;
+        showHighScorePopUntil = Date.now() + 2000;
+        smileUntil = Math.max(smileUntil, Date.now() + 1500);
+        playHighScoreArpeggio();
+      }
+
+      popEffects.push({x: food.x, y: food.y, age:0, duration:20, inc:inc, score:score});
+
       if (!ateGolden && score % 5 === 0) {
         spawnGoldenFood();
       } else {
@@ -450,6 +498,7 @@
         speedMs = Math.max(60, speedMs - 10);
         clearInterval(timer);
         timer = setInterval(gameLoop, speedMs);
+        showSpeedUpPopUntil = Date.now() + 1000;
       }
     } else {
       snake.pop();
@@ -457,9 +506,14 @@
     draw();
   }
 
-  function drawCatHead(x, y, direction, eyeOpen = true, showZzz = false) {
-    const radius = CELL * 0.4;
+  function drawCatHead(x, y, direction, eyeOpen = true, eyeSmile = false, showZzz = false) {
+    const radius = CELL * 0.55; // enlarged head
     const angle = Math.atan2(direction.y, direction.x);
+    const eyeR = radius * 0.12; // larger eyes
+    const eyeXOffset = radius * 0.25;
+    const eyeY = -radius * 0.2;
+    const whiskerLength = radius * 0.7; // longer whiskers
+
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
@@ -468,26 +522,28 @@
     ctx.arc(0, 0, radius, 0, Math.PI * 2);
     ctx.fill();
 
-    // ears
+    // ears (scaled to prevent excess overflow)
     ctx.beginPath();
     ctx.moveTo(-radius * 0.6, -radius * 0.8);
-    ctx.lineTo(-radius * 0.2, -radius * 1.5);
+    ctx.lineTo(-radius * 0.2, -radius * 1.2);
     ctx.lineTo(0, -radius * 0.8);
     ctx.closePath();
     ctx.moveTo(radius * 0.6, -radius * 0.8);
-    ctx.lineTo(radius * 0.2, -radius * 1.5);
+    ctx.lineTo(radius * 0.2, -radius * 1.2);
     ctx.lineTo(0, -radius * 0.8);
     ctx.closePath();
     ctx.fill();
 
     // eyes
-    const eyeY = -radius * 0.2;
-    const eyeXOffset = radius * 0.25;
-    const eyeR = radius * 0.1;
     ctx.fillStyle = '#000';
     ctx.strokeStyle = '#000';
     ctx.lineWidth = 1;
-    if (eyeOpen) {
+    if (eyeSmile) {
+      ctx.beginPath();
+      ctx.arc(-eyeXOffset, eyeY, eyeR, Math.PI, 0, true);
+      ctx.arc(eyeXOffset, eyeY, eyeR, Math.PI, 0, true);
+      ctx.stroke();
+    } else if (eyeOpen) {
       ctx.beginPath();
       ctx.arc(-eyeXOffset, eyeY, eyeR, 0, Math.PI * 2);
       ctx.arc(eyeXOffset, eyeY, eyeR, 0, Math.PI * 2);
@@ -501,7 +557,6 @@
 
     // whiskers
     const whiskerYStart = radius * 0.0;
-    const whiskerLength = radius * 0.6;
     ctx.lineWidth = 1;
     for (let i=-1; i<=1; i++) {
       const wy = whiskerYStart + i * radius * 0.15;
@@ -518,11 +573,52 @@
     // Zzz when sleeping
     if (showZzz) {
       ctx.fillStyle = '#000';
-      ctx.font = `${radius*0.5}px sans-serif`;
+      ctx.font = `${radius*0.6}px sans-serif`;
       ctx.textAlign = 'center';
       ctx.fillText('Zzz', 0, -radius*1.5);
     }
 
+    ctx.restore();
+  }
+
+  function drawTail() {
+    if (!snake || snake.length === 0) return;
+    const tailSeg = snake[snake.length - 1];
+    let prev;
+    if (snake.length >= 2) {
+      prev = snake[snake.length - 2];
+    } else {
+      prev = {x: tailSeg.x - dir.x, y: tailSeg.y - dir.y};
+    }
+    let dx = tailSeg.x - prev.x;
+    let dy = tailSeg.y - prev.y;
+    const len = Math.hypot(dx, dy);
+    if (len === 0) {
+      dx = -dir.x;
+      dy = -dir.y;
+    } else {
+      dx /= len;
+      dy /= len;
+    }
+    const startX = tailSeg.x * CELL + CELL / 2;
+    const startY = tailSeg.y * CELL + CELL / 2;
+    const tailLen = CELL * 0.5;
+    const endX = startX + dx * tailLen;
+    const endY = startY + dy * tailLen;
+
+    ctx.save();
+    ctx.strokeStyle = '#ff9900';
+    ctx.lineWidth = CELL * 0.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(endX, endY, CELL * 0.2, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 
@@ -556,6 +652,7 @@
       nextBlinkTime = now + BLINK_DURATION + 2000 + Math.random() * 2000;
     }
     const eyeOpen = !(paused || gameOver) && (!blinkStart);
+    const eyeSmile = now < smileUntil && !paused && !gameOver;
     // ---------------------
 
     ctx.clearRect(0,0,canvas.width,canvas.height);
@@ -645,9 +742,54 @@
     ctx.lineJoin = 'round';
     ctx.stroke();
 
+    // ---- Body stripes (fixed) ----
+    snake.forEach((seg, i) => {
+      if (i === 0) return;
+      if (i % 2 === 1) {
+        ctx.fillStyle = STRIPE_COLOR;
+        ctx.globalAlpha = 0.6;
+        ctx.fillRect(seg.x * CELL, seg.y * CELL, CELL, CELL);
+        ctx.globalAlpha = 1;
+      }
+    });
+    // ---------------------------
+
+    // tail
+    drawTail();
+
     // cat head
     const h = snake[0];
-    drawCatHead(h.x*CELL + CELL/2, h.y*CELL + CELL/2, dir, eyeOpen, paused || gameOver);
+    drawCatHead(h.x*CELL + CELL/2, h.y*CELL + CELL/2, dir, eyeOpen, eyeSmile, paused || gameOver);
+
+    // ハイスコア更新ポップ
+    if (showHighScorePopUntil > now) {
+      const text = 'ハイスコア更新！';
+      const tx = h.x*CELL + CELL/2;
+      const ty = h.y*CELL + CELL/2 - CELL;
+      ctx.font = `${CELL*0.6}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#fff';
+      ctx.strokeText(text, tx, ty);
+      ctx.fillStyle = '#000';
+      ctx.fillText(text, tx, ty);
+    }
+
+    // スピードアップポップ
+    if (showSpeedUpPopUntil > now) {
+      const txt = 'ちょっと速くなった！';
+      const tx = canvas.width / 2;
+      const ty = CELL;
+      ctx.font = `${CELL*0.6}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#fff';
+      ctx.strokeText(txt, tx, ty);
+      ctx.fillStyle = '#000';
+      ctx.fillText(txt, tx, ty);
+    }
 
     // pop effects
     popEffects.forEach(e=>{
@@ -669,9 +811,9 @@
       ctx.textBaseline = 'middle';
       ctx.strokeStyle = '#fff';
       ctx.lineWidth = 4;
-      ctx.strokeText('+'+e.score, ex, textY);
+      ctx.strokeText('+'+e.inc, ex, textY);
       ctx.fillStyle = '#000';
-      ctx.fillText('+'+e.score, ex, textY);
+      ctx.fillText('+'+e.inc, ex, textY);
       ctx.restore();
 
       ctx.globalAlpha = 1;
@@ -681,7 +823,7 @@
     rippleEffects = rippleEffects.filter(e=> now - e.start < 1000);
   }
 
-  function endGame() {
+  function endGame(reason = 'お昼寝中…') {
     running = false;
     clearInterval(timer);
     clearTimeout(goldenTimeoutId);
@@ -691,9 +833,9 @@
       highScore = score;
       saveHighScore(highScore);
       updateHighScoreDisplay();
-      msgEl.textContent = 'お昼寝中… 新ハイスコア！';
+      msgEl.textContent = `${reason} 新ハイスコア！`;
     } else {
-      msgEl.textContent = 'お昼寝中…';
+      msgEl.textContent = reason;
     }
     msgEl.style.display = 'block';
     restartBtn.style.display = 'inline-block';
@@ -703,7 +845,7 @@
     started = false;
     gameOver = true;
     dirQueue = [];
-    draw(); // 更新を反映
+    draw();
     napBtn.disabled = true;
     updateNapBtn();
   }
@@ -716,7 +858,7 @@
     clearInterval(timer);
     pauseMsg.style.display = 'block';
     dirQueue = [];
-    draw(); // 目を閉じて Zzz を描画
+    draw();
     updateNapBtn();
   }
 
@@ -730,7 +872,6 @@
     updateNapBtn();
   }
 
-  // nap button update & handler
   function updateNapBtn() {
     if (!napBtn) return;
     if (paused) {
@@ -754,7 +895,6 @@
 
   window.addEventListener('keydown', e=>{
     const key = e.key;
-    // Restart on Enter or Space when game over
     if ((key === 'Enter' || key === ' ') && gameOver) {
       init();
       e.preventDefault();
@@ -795,26 +935,10 @@
     if (!started && !gameOver) startGame();
   });
 
-  // Canvas click/tap restart when game over
   canvas.addEventListener('click', e=>{
     if (gameOver) {
       init();
     }
-  });
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      pauseGame();
-    } else {
-      if (paused) resumeGame();
-    }
-  });
-
-  window.addEventListener('blur', () => {
-    pauseGame();
-  });
-  window.addEventListener('focus', () => {
-    if (paused) resumeGame();
   });
 
   // 撮影用の読み取り専用の口
@@ -828,9 +952,7 @@
     running: running
   });
 
-  // sound toggle button handler
   soundBtn.addEventListener('click', toggleSound);
-
   restartBtn.addEventListener('click', init);
   init();
 })();
