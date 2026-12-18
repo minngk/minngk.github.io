@@ -41,6 +41,17 @@
     max-height:calc(100vh - 180px);
     margin:auto;
   }
+  #goldenCounter{
+    position:absolute;
+    top:4px;
+    left:4px;
+    font-size:0.8rem;
+    background:rgba(255,255,255,0.8);
+    padding:2px 4px;
+    border-radius:4px;
+    pointer-events:none;
+    z-index:20;
+  }
   #msg{
     position:absolute;
     top:50%; left:50%;
@@ -65,6 +76,18 @@
     text-align:center;
     z-index:30;
   }
+  #countdown{
+    position:absolute;
+    top:50%; left:50%;
+    transform:translate(-50%,-50%);
+    background:rgba(255,255,255,0.9);
+    padding:1rem 2rem;
+    border-radius:8px;
+    font-size:1.6rem;
+    display:none;
+    text-align:center;
+    z-index:30;
+  }
   #restart{
     margin-top:1rem;
     padding:0.5rem 1rem;
@@ -85,7 +108,6 @@
     transition:opacity 0.5s ease;
     opacity:1;
     pointer-events:auto;
-    text-shadow:0 0 3px #000;
   }
   #overlay.hidden{
     opacity:0;
@@ -142,6 +164,7 @@
     background-color:#fffbcc;
     transition:background-color 0.2s;
   }
+  .ns-highscore-highlight { color:#e91e63; transition:color 0.4s; }
 </style>
 </head>
 <body>
@@ -149,6 +172,7 @@
 <div id="overlay" aria-live="polite">操作方法: ↑↓←→ または W A S D で移動、タップ/スワイプで操作、キーまたは画面をタップして開始</div>
 <div id="gameWrapper">
   <canvas id="game" width="400" height="400"></canvas>
+  <div id="goldenCounter" aria-live="polite"></div>
 </div>
 <div id="scoreboard">
   <div id="score">スコア: 0</div>
@@ -158,6 +182,7 @@
 </div>
 <div id="msg" aria-live="polite">お昼寝中…</div>
 <div id="pauseMsg" class="msg" aria-live="polite" style="display:none;">お昼寝中… (Pキーで再開)</div>
+<div id="countdown" aria-live="polite" style="display:none;"></div>
 <button id="restart" type="button" style="display:none;">リスタート</button>
 
 <script>
@@ -168,10 +193,12 @@
   const highScoreEl = document.getElementById('highscore');
   const msgEl = document.getElementById('msg');
   const pauseMsg = document.getElementById('pauseMsg');
+  const countdownEl = document.getElementById('countdown');
   const restartBtn = document.getElementById('restart');
   const overlay = document.getElementById('overlay');
   const soundBtn = document.getElementById('soundToggle');
   const napBtn = document.getElementById('napToggle');
+  const goldenCounterEl = document.getElementById('goldenCounter');
 
   const COLS = 20, ROWS = 20, CELL = 20;
   const STRIPE_COLOR = '#ff7700';
@@ -181,6 +208,7 @@
   let rippleEffects = [];
   let smileUntil = 0;
   let highScoreNotified = false;
+  let highScoreHighlightTimeout = null;
   let showHighScorePopUntil = 0;
   let showSpeedUpPopUntil = 0;
 
@@ -295,6 +323,22 @@
       osc.stop(start + 0.15);
     });
   };
+  const playCountTone = (step) => {
+    if (!soundEnabled) return;
+    if (!audioCtx) unlockAudio();
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    const base = 440;
+    const freq = base + step * 120;
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  };
   // --------------------------------
 
   function flashBackground(){
@@ -350,6 +394,7 @@
     score = 0;
     highScore = loadHighScore();
     updateScore();
+    updateGoldenCounter();
     updateHighScoreDisplay();
     running = false;
     paused = false;
@@ -392,6 +437,12 @@
     if (score > 0 && score % 10 === 0) {
       flashBackground();
     }
+  }
+
+  function updateGoldenCounter() {
+    if (!goldenCounterEl) return;
+    const remaining = (score % 5 === 0) ? 5 : 5 - (score % 5);
+    goldenCounterEl.textContent = `あと${remaining}匹`;
   }
 
   function updateHighScoreDisplay() {
@@ -473,6 +524,7 @@
       }
       score += inc;
       updateScore();
+      updateGoldenCounter();
 
       if (!ateGolden) {
         eatTimestamps.push(Date.now());
@@ -480,10 +532,17 @@
       }
       smileUntil = Date.now() + 500;
 
-      if (score > highScore && !highScoreNotified) {
-        highScoreNotified = true;
+      // Immediate high score update with highlight and pop
+      if (score > highScore) {
+        highScore = score;
+        updateHighScoreDisplay();
+        if (highScoreHighlightTimeout) clearTimeout(highScoreHighlightTimeout);
+        highScoreEl.classList.add('ns-highscore-highlight');
+        highScoreHighlightTimeout = setTimeout(() => {
+          highScoreEl.classList.remove('ns-highscore-highlight');
+          highScoreHighlightTimeout = null;
+        }, 400);
         showHighScorePopUntil = Date.now() + 2000;
-        smileUntil = Math.max(smileUntil, Date.now() + 1500);
         playHighScoreArpeggio();
       }
 
@@ -831,6 +890,7 @@
     playNapSound();
     if (score > highScore) {
       highScore = score;
+      // localStorage update only at game end as per spec
       saveHighScore(highScore);
       updateHighScoreDisplay();
       msgEl.textContent = `${reason} 新ハイスコア！`;
@@ -862,15 +922,46 @@
     updateNapBtn();
   }
 
-  function resumeGame() {
-    if (!started) return;
-    if (!paused) return;
+  // ----- Countdown handling -----
+  let isCountingDown = false;
+  const _resumeGame = () => {
     paused = false;
     running = true;
     timer = setInterval(gameLoop, speedMs);
     pauseMsg.style.display = 'none';
     updateNapBtn();
-  }
+  };
+
+  const startCountdown = (callback) => {
+    if (isCountingDown) return;
+    isCountingDown = true;
+    // hide other transient messages
+    msgEl.style.display = 'none';
+    pauseMsg.style.display = 'none';
+    countdownEl.style.display = 'block';
+    const steps = ['3','2','1','にゃ！'];
+    let idx = 0;
+    const next = () => {
+      if (idx < steps.length) {
+        countdownEl.textContent = steps[idx];
+        playCountTone(idx);
+        idx++;
+        setTimeout(next, 900);
+      } else {
+        countdownEl.style.display = 'none';
+        isCountingDown = false;
+        callback();
+      }
+    };
+    next();
+  };
+  // ------------------------------
+
+  const resumeGame = () => {
+    if (!started) return;
+    if (!paused) return;
+    startCountdown(_resumeGame);
+  };
 
   function updateNapBtn() {
     if (!napBtn) return;
@@ -887,7 +978,7 @@
   napBtn.addEventListener('click', () => {
     if (!started || gameOver) return;
     if (paused) {
-      resumeGame();
+      startCountdown(_resumeGame);
     } else {
       pauseGame();
     }
@@ -908,7 +999,7 @@
     }
     if (key === 'p' || key === 'P') {
       if (paused) {
-        resumeGame();
+        startCountdown(_resumeGame);
       } else if (running) {
         pauseGame();
       }
