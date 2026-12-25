@@ -93,6 +93,11 @@
     padding:0.5rem 1rem;
     font-size:1rem;
   }
+  #resetNap{
+    margin-top:1rem;
+    padding:0.5rem 1rem;
+    font-size:1rem;
+  }
   #overlay{
     position:relative;
     margin:0.5rem auto;
@@ -115,17 +120,21 @@
   }
   #scoreboard{
     display:flex;
+    flex-wrap:wrap;
     justify-content:space-between;
+    align-items:center;
+    gap:0.4rem;
     width:90vmin;
     max-width:480px;
     margin:0.4rem auto;
-    font-size:1.2rem;
+    font-size:clamp(0.9rem, 2.5vw, 1.2rem);
   }
   #scoreboard #score,
   #scoreboard #highscore{
     margin:0;
-    flex:1;
+    flex:1 1 auto;
     text-align:center;
+    white-space:nowrap;
   }
   .catSnakeSmallBtn {
     font-size:0.9rem;
@@ -133,6 +142,12 @@
     border:none;
     cursor:pointer;
     margin-left:0.5rem;
+    /* Expanded tap area for better mobile usability */
+    padding:0.3rem 0.5rem;
+    min-width:44px;
+    min-height:44px;
+    box-sizing:border-box;
+    touch-action:manipulation;
   }
   #soundToggle {
     padding:0.4rem 0.8rem;
@@ -151,20 +166,43 @@
   #soundToggle:focus {
     outline:2px solid #88c;
   }
-  @media (max-width:340px) {
-    #scoreboard {
-      flex-direction:column;
-      align-items:center;
-    }
-    #score, #highscore, #soundToggle {
-      margin:0.2rem 0;
-    }
-  }
   .flash-bg{
     background-color:#fffbcc;
     transition:background-color 0.2s;
   }
   .ns-highscore-highlight { color:#e91e63; transition:color 0.4s; }
+  .top3-highlight { color:#e91e63; font-weight:bold; }
+  #top3 {
+    position:absolute;
+    top:calc(50% + 2rem);
+    left:50%;
+    transform:translate(-50%,0);
+    z-index:31;
+    background:rgba(255,255,255,0.9);
+    padding:1rem 2rem;
+    border-radius:8px;
+    font-size:1.4rem;
+    display:none;
+    text-align:center;
+  }
+  @media (max-height:500px) {
+    #top3 { top:70%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .flash-bg,
+    .ns-highscore-highlight,
+    #overlay,
+    #msg,
+    #countdown,
+    #restart,
+    #resetNap,
+    button,
+    #scoreboard,
+    #goldenCounter {
+      transition:none !important;
+      animation:none !important;
+    }
+  }
 </style>
 </head>
 <body>
@@ -180,7 +218,11 @@
   <button id="napToggle" class="catSnakeSmallBtn" aria-pressed="false"></button>
   <div id="highscore">ハイスコア: 0</div>
 </div>
+<button id="resetNap" type="button" style="display:none;">はじめから</button>
+
 <div id="msg" aria-live="polite">お昼寝中…</div>
+<div id="fishCount" class="msg" aria-live="polite" style="display:none;"></div>
+<div id="top3" class="msg" aria-live="polite" style="display:none;"></div>
 <div id="pauseMsg" class="msg" aria-live="polite" style="display:none;">お昼寝中… (Pキーで再開)</div>
 <div id="countdown" aria-live="polite" style="display:none;"></div>
 <button id="restart" type="button" style="display:none;">リスタート</button>
@@ -192,6 +234,8 @@
   const scoreEl = document.getElementById('score');
   const highScoreEl = document.getElementById('highscore');
   const msgEl = document.getElementById('msg');
+  const fishCountEl = document.getElementById('fishCount');
+  const top3El = document.getElementById('top3');
   const pauseMsg = document.getElementById('pauseMsg');
   const countdownEl = document.getElementById('countdown');
   const restartBtn = document.getElementById('restart');
@@ -199,6 +243,7 @@
   const soundBtn = document.getElementById('soundToggle');
   const napBtn = document.getElementById('napToggle');
   const goldenCounterEl = document.getElementById('goldenCounter');
+  const resetNapBtn = document.getElementById('resetNap');
 
   const COLS = 20, ROWS = 20, CELL = 20;
   const STRIPE_COLOR = '#ff7700';
@@ -206,16 +251,30 @@
   let timer, speedMs;
   let popEffects = [];
   let rippleEffects = [];
+  let goldenStars = []; // ★エフェクト用
   let smileUntil = 0;
   let highScoreNotified = false;
   let highScoreHighlightTimeout = null;
   let showHighScorePopUntil = 0;
   let showSpeedUpPopUntil = 0;
-
+  let highScoreBeaten = false;
+  let swallowAnims = [];
   let dirQueue = [];
   let paused = false;
   let started = false;
   let gameOver = false;
+  let normalCount = 0, goldenCount = 0;
+  const CAT_SNAKE_TOP3_KEY = 'catSnakeTop3';
+  let top3Scores = [];
+
+  // Swipe handling constants
+  const THRESHOLD_SWIPE = 30;
+  let touchStartPosX = 0, touchStartPosY = 0, touchPrevX = 0, touchPrevY = 0;
+
+  // Jump timer for normal food
+  let jumpTimer = null;
+  const MIN_JUMP = 6000;
+  const MAX_JUMP = 8000;
 
   const DIRS = {
     ArrowUp:    {x: 0, y:-1},
@@ -228,7 +287,7 @@
     d: {x: 1,y: 0}
   };
   const REASON_WALL = 'かべにぶつかっちゃった、お昼寝中…';
-  const REASON_TAIL = 'しっぽにびっくりして、お昼寝中…';
+  const REASON_TAIL = 'しっぽにびっぽして、お昼寝中…';
 
   // ---------- Audio ----------
   let audioCtx = null;
@@ -339,9 +398,43 @@
     osc.start(now);
     osc.stop(now + 0.12);
   };
+  const playGoldenArpeggio = () => {
+    if (!soundEnabled) return;
+    if (!audioCtx) unlockAudio();
+    const now = audioCtx.currentTime;
+    const freqs = [660, 880, 1100];
+    freqs.forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const start = now + i * 0.12;
+      gain.gain.setValueAtTime(0.15, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.12);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(start);
+      osc.stop(start + 0.12);
+    });
+  };
+  const playPoyo = () => {
+    if (!soundEnabled) return;
+    if (!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+    audioCtx.resume();
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(600, now);
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  };
   // --------------------------------
 
   function flashBackground(){
+    if (reducedMotion) return;
     const body = document.body;
     body.classList.add('flash-bg');
     setTimeout(()=>{ body.classList.remove('flash-bg'); }, 200);
@@ -361,6 +454,57 @@
     localStorage.setItem('catSnakeHighScore', v);
   }
 
+  function loadTop3() {
+    try {
+      const s = localStorage.getItem(CAT_SNAKE_TOP3_KEY);
+      const arr = JSON.parse(s || '[]');
+      return arr.filter(v => typeof v === 'number' && !isNaN(v));
+    } catch(e){
+      return [];
+    }
+  }
+
+  function saveTop3(arr) {
+    const top = arr.slice(0,3);
+    localStorage.setItem(CAT_SNAKE_TOP3_KEY, JSON.stringify(top));
+  }
+
+  function computeTapDirection(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const col = Math.floor((clientX - rect.left) * scaleX);
+    const row = Math.floor((clientY - rect.top) * scaleY);
+    const head = snake[0];
+    const dx = col - head.x;
+    const dy = row - head.y;
+    if (dx === 0 && dy === 0) return null;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      return dx > 0 ? DIRS.ArrowRight : DIRS.ArrowLeft;
+    } else {
+      return dy > 0 ? DIRS.ArrowDown : DIRS.ArrowUp;
+    }
+  }
+
+  // New direction queuing with safety checks
+  function pushDir(cand) {
+    // IMPORTANT: ignore input while paused (nap)
+    if (paused) return;
+    if (!cand) return;
+    // Avoid immediate reverse relative to current direction (if known)
+    if (dir && cand.x === -dir.x && cand.y === -dir.y) return;
+    // Avoid reverse relative to last queued direction
+    if (dirQueue.length) {
+      const last = dirQueue[dirQueue.length - 1];
+      if (cand.x === -last.x && cand.y === -last.y) return;
+    }
+    // Avoid duplicates
+    if (dirQueue.some(d => d.x === cand.x && d.y === cand.y)) return;
+    // Keep queue length ≤ 2
+    if (dirQueue.length >= 2) dirQueue.shift();
+    dirQueue.push(cand);
+  }
+
   function showOverlay() {
     overlay.style.display = 'block';
     overlay.classList.remove('hidden');
@@ -369,9 +513,13 @@
       setTimeout(()=>{ overlay.style.display = 'none'; }, 5);
       document.removeEventListener('keydown', hideOverlay);
       document.removeEventListener('touchstart', hideOverlay);
+      overlay.removeEventListener('click', hideOverlay);
+      canvas.removeEventListener('click', hideOverlay);
     };
     document.addEventListener('keydown', hideOverlay, {once:true});
     document.addEventListener('touchstart', hideOverlay, {once:true});
+    overlay.addEventListener('click', hideOverlay, {once:true});
+    canvas.addEventListener('click', hideOverlay, {once:true});
   }
 
   function startGame() {
@@ -393,6 +541,7 @@
     spawnNormalFood();
     score = 0;
     highScore = loadHighScore();
+    highScoreBeaten = false;
     updateScore();
     updateGoldenCounter();
     updateHighScoreDisplay();
@@ -404,18 +553,34 @@
     msgEl.style.display = 'none';
     pauseMsg.style.display = 'none';
     restartBtn.style.display = 'none';
+    resetNapBtn.style.display = 'none';
+    fishCountEl.style.display = 'none';
+    top3El.style.display = 'none';
+    top3El.textContent = '';
+    normalCount = 0;
+    goldenCount = 0;
     speedMs = 120;
     clearInterval(timer);
     clearTimeout(goldenTimeoutId);
     goldenTimeoutId = null;
+    clearTimeout(jumpTimer);
+    jumpTimer = null;
     rippleEffects = [];
     popEffects = [];
+    goldenStars = [];
+    swallowAnims = [];
     blinkStart = null;
     nextBlinkTime = Date.now() + 2000 + Math.random() * 2000;
     highScoreNotified = false;
     showHighScorePopUntil = 0;
     showSpeedUpPopUntil = 0;
     eatTimestamps = [];
+    top3Scores = loadTop3();
+    // reset consecutive eat tracking
+    consecutiveCount = 0;
+    lastEatTime = 0;
+    // combo timer
+    comboEndTime = 0;
     draw();
     showOverlay();
 
@@ -493,8 +658,68 @@
     }, 3000);
   }
 
+  function scheduleNextJump() {
+    clearTimeout(jumpTimer);
+    jumpTimer = setTimeout(foodJump, MIN_JUMP + Math.random() * (MAX_JUMP - MIN_JUMP));
+  }
+
+  function foodJump() {
+    if (!running) {
+      jumpTimer = null;
+      return;
+    }
+    if (food && food.isGolden) {
+      scheduleNextJump();
+      return;
+    }
+    const dirs = [{x:0,y:-1},{x:0,y:1},{x:-1,y:0},{x:1,y:0}];
+    const possible = [];
+    dirs.forEach(d => {
+      const nx = food.x + d.x;
+      const ny = food.y + d.y;
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) return;
+      if (snake.some(seg=>seg.x===nx && seg.y===ny)) return;
+      possible.push({x:nx,y:ny});
+    });
+    if (possible.length) {
+      const choice = possible[Math.floor(Math.random()*possible.length)];
+      food.x = choice.x;
+      food.y = choice.y;
+      rippleEffects.push({x: food.x, y: food.y, start: Date.now()});
+      playPoyo();
+    }
+    scheduleNextJump();
+  }
+
+  // Variables for consecutive eat tracking
+  let consecutiveCount = 0, lastEatTime = 0;
+  // Combo timer variable
+  let comboEndTime = 0;
+
+  // ---- Position adjust helper for pop text ----
+  function adjustPos(x, y, txt) {
+    const w = ctx.measureText(txt).width;
+    let nx = x;
+    let ny = y;
+    if (nx - w/2 < 0) nx = w/2;
+    if (nx + w/2 > canvas.width) nx = canvas.width - w/2;
+    if (ny - CELL < 0) ny = CELL;
+    return {x: nx, y: ny};
+  }
+  // -------------------------------------------
+
   function gameLoop() {
     if (!running) return;
+
+    // ensure food jump timer is active
+    if (jumpTimer === null) {
+      jumpTimer = setTimeout(foodJump, MIN_JUMP + Math.random() * (MAX_JUMP - MIN_JUMP));
+    }
+
+    // combo timeout handling
+    if (comboEndTime && Date.now() > comboEndTime) {
+      comboEndTime = 0;
+    }
 
     if (dirQueue.length > 0) {
       const cand = dirQueue[0];
@@ -519,22 +744,50 @@
       const inc = food.isGolden ? 3 : 1;
       const ateGolden = food.isGolden;
       if (ateGolden) {
+        goldenCount++;
         clearTimeout(goldenTimeoutId);
         goldenTimeoutId = null;
+        const cnt = 4 + Math.floor(Math.random()*3);
+        for (let i=0;i<cnt;i++) {
+          goldenStars.push({
+            x: food.x,
+            y: food.y,
+            angle: Math.random()*2*Math.PI,
+            start: Date.now()
+          });
+        }
+        playGoldenArpeggio();
+        // reset consecutive normal eat count
+        consecutiveCount = 0;
+        lastEatTime = 0;
+        // combo ends on golden
+        comboEndTime = 0;
+      } else {
+        normalCount++;
+        eatTimestamps.push(Date.now());
+        playBeep();
+
+        // handle consecutive normal food logic
+        const now = Date.now();
+        if (now - lastEatTime <= EAT_WINDOW_MS) {
+          consecutiveCount++;
+        } else {
+          consecutiveCount = 1;
+        }
+        lastEatTime = now;
+        // start / refresh combo timer
+        comboEndTime = now + EAT_WINDOW_MS;
       }
+
       score += inc;
       updateScore();
       updateGoldenCounter();
 
-      if (!ateGolden) {
-        eatTimestamps.push(Date.now());
-        playBeep();
-      }
       smileUntil = Date.now() + 500;
 
-      // Immediate high score update with highlight and pop
       if (score > highScore) {
         highScore = score;
+        highScoreBeaten = true;
         updateHighScoreDisplay();
         if (highScoreHighlightTimeout) clearTimeout(highScoreHighlightTimeout);
         highScoreEl.classList.add('ns-highscore-highlight');
@@ -546,7 +799,11 @@
         playHighScoreArpeggio();
       }
 
-      popEffects.push({x: food.x, y: food.y, age:0, duration:20, inc:inc, score:score});
+      // push pop effect; use txt for consecutive counts >1
+      const txt = (!ateGolden && consecutiveCount > 1) ? `×${consecutiveCount}` : undefined;
+      popEffects.push({x: food.x, y: food.y, age:0, duration:20, inc:inc, txt: txt});
+
+      swallowAnims.push({age:0, maxAge:snake.length, isGolden: ateGolden});
 
       if (!ateGolden && score % 5 === 0) {
         spawnGoldenFood();
@@ -562,16 +819,20 @@
     } else {
       snake.pop();
     }
+
+    swallowAnims.forEach(a=>a.age++);
+    swallowAnims = swallowAnims.filter(a=>a.age < a.maxAge);
+
     draw();
   }
 
   function drawCatHead(x, y, direction, eyeOpen = true, eyeSmile = false, showZzz = false) {
-    const radius = CELL * 0.55; // enlarged head
+    const radius = CELL * 0.55;
     const angle = Math.atan2(direction.y, direction.x);
-    const eyeR = radius * 0.12; // larger eyes
+    const eyeR = radius * 0.12;
     const eyeXOffset = radius * 0.25;
     const eyeY = -radius * 0.2;
-    const whiskerLength = radius * 0.7; // longer whiskers
+    const whiskerLength = radius * 0.7;
 
     ctx.save();
     ctx.translate(x, y);
@@ -581,7 +842,7 @@
     ctx.arc(0, 0, radius, 0, Math.PI * 2);
     ctx.fill();
 
-    // ears (scaled to prevent excess overflow)
+    // ears
     ctx.beginPath();
     ctx.moveTo(-radius * 0.6, -radius * 0.8);
     ctx.lineTo(-radius * 0.2, -radius * 1.2);
@@ -699,6 +960,40 @@
     }
   }
 
+  function drawStar(cx, cy, outer, inner, spikes, rotation=0) {
+    const step = Math.PI / spikes;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rotation);
+    ctx.beginPath();
+    for (let i = 0; i < 2 * spikes; i++) {
+      const r = (i % 2 === 0) ? outer : inner;
+      const a = i * step;
+      ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ---- Arrow indicating next queued direction ----
+  function drawNextArrow(x, y, dirVec) {
+    const size = CELL * 0.4;
+    ctx.save();
+    ctx.translate(x, y);
+    const angle = Math.atan2(dirVec.y, dirVec.x);
+    ctx.rotate(angle);
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath();
+    ctx.moveTo(0, -size / 2);
+    ctx.lineTo(size / 2, size / 2);
+    ctx.lineTo(-size / 2, size / 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  // ------------------------------------------------
+
   function draw() {
     const now = Date.now();
 
@@ -710,25 +1005,44 @@
       blinkStart = now;
       nextBlinkTime = now + BLINK_DURATION + 2000 + Math.random() * 2000;
     }
-    const eyeOpen = !(paused || gameOver) && (!blinkStart);
-    const eyeSmile = now < smileUntil && !paused && !gameOver;
+    const eyeOpen = !(paused || gameOver) && (!blinkStart) && !reducedMotion;
+    const eyeSmile = (!reducedMotion) && now < smileUntil && !paused && !gameOver;
     // ---------------------
 
     ctx.clearRect(0,0,canvas.width,canvas.height);
 
     // ripple effects
-    rippleEffects.forEach(e => {
-      const elapsed = now - e.start;
-      if (elapsed < 1000) {
-        const radius = CELL*0.5 + (elapsed/1000)*CELL*2;
-        const alpha = 1 - elapsed/1000;
-        ctx.strokeStyle = `rgba(255,215,0,${alpha})`;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(e.x*CELL + CELL/2, e.y*CELL + CELL/2, radius, 0, Math.PI*2);
-        ctx.stroke();
-      }
-    });
+    if (!reducedMotion) {
+      rippleEffects.forEach(e => {
+        const elapsed = now - e.start;
+        if (elapsed < 1000) {
+          const radius = CELL*0.5 + (elapsed/1000)*CELL*2;
+          const alpha = 1 - elapsed/1000;
+          ctx.strokeStyle = `rgba(255,215,0,${alpha})`;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(e.x*CELL + CELL/2, e.y*CELL + CELL/2, radius, 0, Math.PI*2);
+          ctx.stroke();
+        }
+      });
+    }
+
+    // golden star effects
+    if (!reducedMotion) {
+      goldenStars.forEach(star => {
+        const elapsed = now - star.start;
+        if (elapsed > 500) return;
+        const progress = elapsed / 500;
+        const size = CELL * 0.4 * (1 - progress);
+        const alpha = 1 - progress;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = 'rgba(255,215,0,1)';
+        const cx = star.x * CELL + CELL/2 + Math.cos(star.angle) * progress * CELL;
+        const cy = star.y * CELL + CELL/2 + Math.sin(star.angle) * progress * CELL;
+        drawStar(cx, cy, size, size*0.5, 5, star.angle);
+      });
+      ctx.globalAlpha = 1;
+    }
 
     // grid
     ctx.strokeStyle = '#cce';
@@ -753,7 +1067,6 @@
     ctx.arc(food.x*CELL + CELL/2, food.y*CELL + CELL/2, food.radius + pulse, 0, Math.PI*2);
     ctx.fill();
 
-    // white outline for normal fish
     if (!food.isGolden) {
       ctx.save();
       ctx.strokeStyle = 'white';
@@ -801,7 +1114,7 @@
     ctx.lineJoin = 'round';
     ctx.stroke();
 
-    // ---- Body stripes (fixed) ----
+    // stripes
     snake.forEach((seg, i) => {
       if (i === 0) return;
       if (i % 2 === 1) {
@@ -811,7 +1124,20 @@
         ctx.globalAlpha = 1;
       }
     });
-    // ---------------------------
+
+    // swallow animation
+    swallowAnims.forEach(a => {
+      const idx = snake.length - 1 - a.age;
+      if (idx < 0) return;
+      const seg = snake[idx];
+      const cx = seg.x*CELL + CELL/2;
+      const cy = seg.y*CELL + CELL/2;
+      const radius = CELL*0.6 * (a.isGolden ? 1.4 : 1);
+      ctx.fillStyle = a.isGolden ? 'rgba(255,215,0,0.4)' : 'rgba(173,216,255,0.4)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI*2);
+      ctx.fill();
+    });
 
     // tail
     drawTail();
@@ -820,8 +1146,43 @@
     const h = snake[0];
     drawCatHead(h.x*CELL + CELL/2, h.y*CELL + CELL/2, dir, eyeOpen, eyeSmile, paused || gameOver);
 
-    // ハイスコア更新ポップ
-    if (showHighScorePopUntil > now) {
+    // ---- Draw queued direction arrow (functional, not decorative) ----
+    if (dirQueue.length > 0) {
+      const next = dirQueue[0];
+      const arrowX = h.x*CELL + CELL/2 + next.x * CELL;
+      const arrowY = h.y*CELL + CELL/2 + next.y * CELL;
+      drawNextArrow(arrowX, arrowY, next);
+    }
+    // ------------------------------------------------------------------
+
+    // --- Combo timer / bar ---
+    const remainingCombo = comboEndTime - now;
+    if (remainingCombo > 0) {
+      const padding = 4;
+      const maxBarW = canvas.width * 0.2;
+      const barH = 4;
+      const x = canvas.width - padding - maxBarW;
+      const y = padding;
+      if (!reducedMotion) {
+        // background
+        ctx.fillStyle = 'rgba(0,0,0,0.1)';
+        ctx.fillRect(x, y, maxBarW, barH);
+        // foreground
+        const w = maxBarW * (remainingCombo / EAT_WINDOW_MS);
+        ctx.fillStyle = '#ff7700';
+        ctx.fillRect(x, y, w, barH);
+      } else {
+        const txt = 'れんぞく ×' + Math.max(consecutiveCount,1);
+        ctx.fillStyle = '#000';
+        ctx.font = `${barH * 3}px sans-serif`;
+        ctx.textBaseline = 'top';
+        ctx.fillText(txt, x, y);
+      }
+    }
+    // ---------------------------
+
+    // highscore pop
+    if (!reducedMotion && showHighScorePopUntil > now) {
       const text = 'ハイスコア更新！';
       const tx = h.x*CELL + CELL/2;
       const ty = h.y*CELL + CELL/2 - CELL;
@@ -830,13 +1191,14 @@
       ctx.textBaseline = 'bottom';
       ctx.lineWidth = 4;
       ctx.strokeStyle = '#fff';
-      ctx.strokeText(text, tx, ty);
-      ctx.fillStyle = '#000';
-      ctx.fillText(text, tx, ty);
+      const p = adjustPos(tx, ty, text);
+      ctx.strokeText(text, p.x, p.y);
+      ctx.fillStyle = '#0';
+      ctx.fillText(text, p.x, p.y);
     }
 
-    // スピードアップポップ
-    if (showSpeedUpPopUntil > now) {
+    // speed up pop
+    if (!reducedMotion && showSpeedUpPopUntil > now) {
       const txt = 'ちょっと速くなった！';
       const tx = canvas.width / 2;
       const ty = CELL;
@@ -845,41 +1207,47 @@
       ctx.textBaseline = 'top';
       ctx.lineWidth = 4;
       ctx.strokeStyle = '#fff';
-      ctx.strokeText(txt, tx, ty);
-      ctx.fillStyle = '#000';
-      ctx.fillText(txt, tx, ty);
+      const p = adjustPos(tx, ty, txt);
+      ctx.strokeText(txt, p.x, p.y);
+      ctx.fillStyle = '#0';
+      ctx.fillText(txt, p.x, p.y);
     }
 
     // pop effects
-    popEffects.forEach(e=>{
-      const ex = e.x*CELL + CELL/2;
-      const ey = e.y*CELL + CELL/2;
-      const radiusEff = (e.age / e.duration) * CELL;
-      const opacity = 1 - e.age / e.duration;
-      ctx.globalAlpha = opacity;
-      ctx.strokeStyle = 'rgba(255,165,0,0.8)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(ex, ey, radiusEff, 0, Math.PI*2);
-      ctx.stroke();
+    if (!reducedMotion) {
+      popEffects.forEach(e=>{
+        const ex = e.x*CELL + CELL/2;
+        const ey = e.y*CELL + CELL/2;
+        const radiusEff = (e.age / e.duration) * CELL;
+        const opacity = 1 - e.age / e.duration;
+        ctx.globalAlpha = opacity;
+        ctx.strokeStyle = 'rgba(255,165,0,0.8)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(ex, ey, radiusEff, 0, Math.PI*2);
+        ctx.stroke();
 
-      ctx.save();
-      const textY = ey - CELL * 0.6;
-      ctx.font = 'bold 24px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 4;
-      ctx.strokeText('+'+e.inc, ex, textY);
-      ctx.fillStyle = '#000';
-      ctx.fillText('+'+e.inc, ex, textY);
-      ctx.restore();
+        const txt = e.txt ? e.txt : '+'+e.inc;
+        const pos = adjustPos(ex, ey - CELL * 0.6, txt);
+        ctx.save();
+        ctx.font = 'bold 24px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 4;
+        ctx.strokeText(txt, pos.x, pos.y);
+        ctx.fillStyle = '#000';
+        ctx.fillText(txt, pos.x, pos.y);
+        ctx.restore();
 
-      ctx.globalAlpha = 1;
-      e.age++;
-    });
-    popEffects = popEffects.filter(e=> e.age <= e.duration);
+        ctx.globalAlpha = 1;
+        e.age++;
+      });
+      popEffects = popEffects.filter(e=> e.age <= e.duration);
+    }
+
     rippleEffects = rippleEffects.filter(e=> now - e.start < 1000);
+    goldenStars = goldenStars.filter(s=> now - s.start < 500);
   }
 
   function endGame(reason = 'お昼寝中…') {
@@ -887,10 +1255,10 @@
     clearInterval(timer);
     clearTimeout(goldenTimeoutId);
     goldenTimeoutId = null;
+    clearTimeout(jumpTimer);
+    jumpTimer = null;
     playNapSound();
-    if (score > highScore) {
-      highScore = score;
-      // localStorage update only at game end as per spec
+    if (highScoreBeaten) {
       saveHighScore(highScore);
       updateHighScoreDisplay();
       msgEl.textContent = `${reason} 新ハイスコア！`;
@@ -898,6 +1266,26 @@
       msgEl.textContent = reason;
     }
     msgEl.style.display = 'block';
+    fishCountEl.textContent = `魚 ${normalCount}匹・ゴールデン ${goldenCount}匹`;
+    fishCountEl.style.display = 'block';
+
+    // ---- Top 3 scores ----
+    top3Scores.push(score);
+    top3Scores.sort((a,b)=>b-a);
+    top3Scores = top3Scores.slice(0,3);
+    saveTop3(top3Scores);
+    top3El.textContent = '';
+    top3El.appendChild(document.createTextNode('ベスト3: '));
+    top3Scores.forEach((v,i)=>{
+      const span = document.createElement('span');
+      span.textContent = v;
+      if (v===score) span.classList.add('top3-highlight');
+      top3El.appendChild(span);
+      if (i < top3Scores.length-1) top3El.appendChild(document.createTextNode('・'));
+    });
+    top3El.style.display = 'block';
+    // -----------------------
+
     restartBtn.style.display = 'inline-block';
     restartBtn.focus();
     paused = false;
@@ -908,6 +1296,7 @@
     draw();
     napBtn.disabled = true;
     updateNapBtn();
+    resetNapBtn.style.display = 'none';
   }
 
   function pauseGame() {
@@ -916,10 +1305,16 @@
     paused = true;
     running = false;
     clearInterval(timer);
+    clearTimeout(jumpTimer);
+    jumpTimer = null;
     pauseMsg.style.display = 'block';
     dirQueue = [];
     draw();
     updateNapBtn();
+
+    // show “はじめから” button
+    resetNapBtn.style.display = 'block';
+    resetNapBtn.disabled = isCountingDown;
   }
 
   // ----- Countdown handling -----
@@ -930,12 +1325,13 @@
     timer = setInterval(gameLoop, speedMs);
     pauseMsg.style.display = 'none';
     updateNapBtn();
+    resetNapBtn.style.display = 'none';
   };
 
   const startCountdown = (callback) => {
     if (isCountingDown) return;
     isCountingDown = true;
-    // hide other transient messages
+    resetNapBtn.disabled = true;
     msgEl.style.display = 'none';
     pauseMsg.style.display = 'none';
     countdownEl.style.display = 'block';
@@ -950,6 +1346,7 @@
       } else {
         countdownEl.style.display = 'none';
         isCountingDown = false;
+        if (paused) resetNapBtn.disabled = false;
         callback();
       }
     };
@@ -984,6 +1381,9 @@
     }
   });
 
+  resetNapBtn.addEventListener('click', init);
+
+  // Keyboard handling – use pushDir
   window.addEventListener('keydown', e=>{
     const key = e.key;
     if ((key === 'Enter' || key === ' ') && gameOver) {
@@ -992,7 +1392,8 @@
       return;
     }
     if (DIRS[key]) {
-      if (dirQueue.length < 2) dirQueue.push(DIRS[key]);
+      if (paused) { e.preventDefault(); return; }
+      pushDir(DIRS[key]);
       e.preventDefault();
       if (!started && !gameOver) startGame();
       return;
@@ -1006,33 +1407,62 @@
     }
   });
 
-  let touchStartX=0, touchStartY=0;
+  // Touch handling – start, move, end
   canvas.addEventListener('touchstart', e=>{
     const t = e.touches[0];
-    touchStartX = t.clientX;
-    touchStartY = t.clientY;
-  });
-  canvas.addEventListener('touchend', e=>{
-    const t = e.changedTouches[0];
-    const dx = t.clientX - touchStartX;
-    const dy = t.clientY - touchStartY;
+    touchStartPosX = touchPrevX = t.clientX;
+    touchStartPosY = touchPrevY = t.clientY;
+    e.preventDefault();
+  }, {passive:false});
+
+  canvas.addEventListener('touchmove', e=>{
+    e.preventDefault();
+    const t = e.touches[0];
+    const dx = t.clientX - touchPrevX;
+    const dy = t.clientY - touchPrevY;
     if (Math.abs(dx) > Math.abs(dy)) {
-      if (dx > 30 && dirQueue.length < 2) dirQueue.push(DIRS['ArrowRight']);
-      else if (dx < -30 && dirQueue.length < 2) dirQueue.push(DIRS['ArrowLeft']);
+      if (dx > THRESHOLD_SWIPE) { pushDir(DIRS['ArrowRight']); touchPrevX = t.clientX; touchPrevY = t.clientY; }
+      else if (dx < -THRESHOLD_SWIPE) { pushDir(DIRS['ArrowLeft']); touchPrevX = t.clientX; touchPrevY = t.clientY; }
     } else {
-      if (dy > 30 && dirQueue.length < 2) dirQueue.push(DIRS['ArrowDown']);
-      else if (dy < -30 && dirQueue.length < 2) dirQueue.push(DIRS['ArrowUp']);
+      if (dy > THRESHOLD_SWIPE) { pushDir(DIRS['ArrowDown']); touchPrevX = t.clientX; touchPrevY = t.clientY; }
+      else if (dy < -THRESHOLD_SWIPE) { pushDir(DIRS['ArrowUp']); touchPrevX = t.clientX; touchPrevY = t.clientY; }
+    }
+  }, {passive:false});
+
+  canvas.addEventListener('touchend', e=>{
+    if (paused && !gameOver) {
+      startCountdown(_resumeGame);
+      return;
+    }
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStartPosX;
+    const dy = t.clientY - touchStartPosY;
+    if (Math.abs(dx) < THRESHOLD_SWIPE && Math.abs(dy) < THRESHOLD_SWIPE) {
+      const cand = computeTapDirection(t.clientX, t.clientY);
+      pushDir(cand);
     }
     if (!started && !gameOver) startGame();
   });
 
+  // Click handling – use pushDir
   canvas.addEventListener('click', e=>{
+    if (paused && !gameOver) {
+      startCountdown(_resumeGame);
+      return;
+    }
     if (gameOver) {
       init();
+      return;
     }
+    if (!started) {
+      startGame();
+      return;
+    }
+    const cand = computeTapDirection(e.clientX, e.clientY);
+    pushDir(cand);
   });
 
-  // 撮影用の読み取り専用の口
+  // 読み取り専用のゲーム状態
   window.__gameState = () => ({
     cols: COLS,
     rows: ROWS,
@@ -1042,6 +1472,15 @@
     score: score,
     running: running
   });
+
+  // reduced‑motion handling (JavaScript side)
+  let reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const mm = window.matchMedia('(prefers-reduced-motion: reduce)');
+  if (mm.addEventListener) {
+    mm.addEventListener('change', e => { reducedMotion = e.matches; });
+  } else if (mm.addListener) {
+    mm.addListener(e => { reducedMotion = e.matches; });
+  }
 
   soundBtn.addEventListener('click', toggleSound);
   restartBtn.addEventListener('click', init);
